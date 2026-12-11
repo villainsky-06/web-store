@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DAMSSTORE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lenis@1.1.18/dist/lenis.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/motion@11.15.0/dist/motion.js"></script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("dams_theme")||"dark"}catch(e){}</script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="blob b1"></div>
+<div class="blob b2"></div>
+
+<div id="splash">
+  <div class="splash-stars" aria-hidden="true"></div>
+  <div class="splash-logo" id="splashLogo"></div>
+  <div class="loader" aria-hidden="true">
+    <div class="ring"></div>
+    <div class="orb"><b style="--r:0deg"></b><b style="--r:120deg"></b><b style="--r:240deg"></b></div>
+    <div class="core"></div>
+  </div>
+  <div class="bar"><span></span></div>
+  <p class="splash-tag">Menyiapkan toko</p>
+</div>
+
+<header class="topbar glass">
+  <div class="brand" data-go="home">DAMS<span>STORE</span></div>
+  <div class="search">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="search" type="search" placeholder="Cari produk yang ingin dibeli..." autocomplete="off">
+  </div>
+  <div class="top-actions">
+    <span class="pill" id="balancePill" style="display:none"></span>
+    <button class="icon-btn" data-act="theme" id="themeBtn" title="Ganti tema"></button>
+    <button class="avatar" id="avatar" data-go="profile" title="Profil"></button>
+  </div>
+</header>
+
+<aside class="sidebar glass" id="sidebar"></aside>
+<main class="app" id="app"></main>
+<nav class="bottomnav glass" id="bottomnav"></nav>
+<div class="toast" id="toast"></div>
+
+<script src="/script.js"></script>
+</body>
+</html>
