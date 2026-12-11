@@ -1040,7 +1040,26 @@ document.addEventListener('click', async e => {
       }
       if(a === 'google') return openGooglePicker();
       if(a === 'logout') return logout();
-      if(a === 'cat'){ category = actEl.dataset.c; return render(); }
+      if(a === 'cat'){
+        /* render() membangun ulang chip, jadi posisi geser harus disimpan lalu dipulihkan agar tetap di kategori yang diklik */
+        const oldChips = document.querySelector('.chips');
+        const keepLeft = oldChips ? oldChips.scrollLeft : 0;
+        const keepY = window.scrollY;
+        category = actEl.dataset.c;
+        render();
+        const newChips = document.querySelector('.chips');
+        if(newChips){
+          newChips.scrollLeft = keepLeft;
+          const on = newChips.querySelector('.chip.on');
+          if(on){
+            const l = on.offsetLeft - newChips.offsetLeft;
+            if(l < newChips.scrollLeft) newChips.scrollLeft = l - 8;
+            else if(l + on.offsetWidth > newChips.scrollLeft + newChips.clientWidth) newChips.scrollLeft = l + on.offsetWidth - newChips.clientWidth + 8;
+          }
+        }
+        window.scrollTo(0, keepY);
+        return;
+      }
       if(a === 'authmode'){ authMode = actEl.dataset.m; authErr = ''; return render(); }
       if(a === 'preset'){ const i = $('#topupAmt'); if(i) i.value = actEl.dataset.v; return; }
       if(a === 'theme'){
