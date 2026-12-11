@@ -395,7 +395,7 @@ function cardHTML(p, cls = '', anim = true){
       <div class="pcat">${esc(p.cat)}</div>
       <div class="pprice">${priceText(p)}</div>
       ${(hasVar(p) || p.type === 'panel' || p.type === 'rent')
-        ? `<button class="btn buy-sm" data-go="detail" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? (p.type === 'panel' ? 'Buat panel' : p.type === 'rent' ? 'Pilih sewa' : 'Pilih paket') : 'Habis'}</button>`
+        ? `<button class="btn buy-sm" data-go="detail" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? (p.type === 'panel' ? 'Beli' : p.type === 'rent' ? 'Beli' : 'Pilih paket') : 'Habis'}</button>`
         : `<button class="btn buy-sm" data-act="buy-open" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? 'Beli' : 'Habis'}</button>`}
     </article>`;
 }
@@ -518,12 +518,13 @@ function viewDetail(){
           ${monOn ? `<button type="button" class="vchip ${rentUnit === 'month' ? 'on' : ''}" data-act="rent-unit" data-u="month"><b>Per Bulan</b><small>${rp(cfg.pricePerMonth)}/bulan</small></button>` : ''}
         </div>
         ${!dayOn && !monOn ? `<p class="muted small">Harga sewa belum diatur admin.</p>` : `
-        <div class="row-in" style="margin-top:8px;align-items:center;gap:8px;flex-wrap:nowrap">
-          <button type="button" class="badge-btn" data-act="rent-qty" data-d="-1" title="Kurangi" style="min-width:36px;padding:6px 10px">−</button>
-          <span style="min-width:4.5em;text-align:center;font-weight:600">${rentQty} ${rentUnit === 'month' ? 'bulan' : 'hari'}</span>
-          <button type="button" class="badge-btn" data-act="rent-qty" data-d="1" title="Tambah" style="min-width:36px;padding:6px 10px">+</button>
-          <span class="muted small" style="margin-left:4px">${rp(rate)} × ${rentQty} = <b class="neon">${rp(rentPrice)}</b></span>
-        </div>`}
+        <div class="muted small" style="margin-top:8px">Jumlah ${rentUnit === 'month' ? 'bulan' : 'hari'}</div>
+        <div class="methods" style="align-items:center">
+          <button type="button" class="method" data-act="rent-qty" data-d="-1" style="min-width:48px"><b>−</b></button>
+          <div class="method on" style="min-width:72px;text-align:center"><b>${rentQty}</b><small>${rentUnit === 'month' ? 'bulan' : 'hari'}</small></div>
+          <button type="button" class="method" data-act="rent-qty" data-d="1" style="min-width:48px"><b>+</b></button>
+        </div>
+        <p class="muted small">${rp(rate)} × ${rentQty} = <b class="neon">${rp(rentPrice)}</b></p>`}
         ` : ''}
         <div class="pprice big">${rp(price)}</div>
         <span class="badge ${cur.inStock ? 'ok' : 'no'}">${stockLabel}</span>
