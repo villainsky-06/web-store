@@ -67,7 +67,11 @@ const methodName = id => id === 'meldapay' || !id ? 'Meldapay' : ((S.config.paym
 /* Stok & varian */
 const hasVar = p => (p.variants || []).length > 0;
 const minPrice = p => { const on = p.variants.filter(v => v.inStock); return Math.min(...(on.length ? on : p.variants).map(v => v.price)); };
-const priceText = p => hasVar(p) ? 'Mulai ' + rp(minPrice(p)) : rp(p.price);
+const priceText = p => {
+  if(hasVar(p)) return 'Mulai ' + rp(minPrice(p));
+  if(p.type === 'rent' && (p.rentPlans || []).length) return 'Mulai ' + rp(Math.min(...p.rentPlans.map(r => r.price)));
+  return rp(p.price);
+};
 const stockMode = o => o.unlimited ? 'unlimited' : (o.stock > 0 ? 'stock' : 'out');
 function stockFields(o){
   const m = stockMode(o);
@@ -83,6 +87,18 @@ function stockBody(fd){
   return {unlimited:false, stock:fd.stock};
 }
 const stockOk = fd => fd.mode !== 'stock' || (fd.stock !== '' && Number.isInteger(Number(fd.stock)) && Number(fd.stock) >= 0);
+const hasRent = p => p.type === 'rent' && (p.rentPlans || []).length > 0;
+function rentLabel(r){
+  if(r.label) return r.label;
+  return r.unit === 'month' ? (r.duration + ' Bulan') : (r.duration + ' Hari');
+}
+function fmtExpiry(iso){
+  if(!iso) return '';
+  try{
+    const d = new Date(iso);
+    return d.toLocaleString('id-ID', {day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'});
+  }catch(e){ return iso; }
+}
 async function copyText(v){
   try{ await navigator.clipboard.writeText(v); toast('Disalin'); }
   catch(e){
@@ -365,8 +381,8 @@ function cardHTML(p, cls = '', anim = true){
       <div class="pname"><span class="pn">${esc(p.name)}</span></div>
       <div class="pcat">${esc(p.cat)}</div>
       <div class="pprice">${priceText(p)}</div>
-      ${(hasVar(p) || p.type === 'panel')
-        ? `<button class="btn buy-sm" data-go="detail" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? (p.type === 'panel' ? 'Buat panel' : 'Pilih paket') : 'Habis'}</button>`
+      ${(hasVar(p) || p.type === 'panel' || p.type === 'rent')
+        ? `<button class="btn buy-sm" data-go="detail" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? (p.type === 'panel' ? 'Buat panel' : p.type === 'rent' ? 'Pilih sewa' : 'Pilih paket') : 'Habis'}</button>`
         : `<button class="btn buy-sm" data-act="buy-open" data-p="${esc(p.id)}" ${p.inStock ? '' : 'disabled'}>${ic('cart')} ${p.inStock ? 'Beli' : 'Habis'}</button>`}
     </article>`;
 }
@@ -453,9 +469,13 @@ function viewDetail(){
   const p = S.products.find(x => x.id === param);
   if(!p) return `<button class="back" data-go="produk">${ic('back')} Kembali</button><div class="empty glass">Produk tidak ditemukan</div>`;
   const vars = p.variants || [];
+  const plans = p.type === 'rent' ? (p.rentPlans || []) : [];
   const sel = vars.length ? (vars.find(v => v.id === selVariant && v.inStock) || vars.find(v => v.inStock) || vars[0]) : null;
+  const selPlan = plans.length ? (plans.find(r => r.id === selVariant) || plans[0]) : null;
   const cur = sel || p;
+  const price = selPlan ? selPlan.price : cur.price;
   const stockLabel = !cur.inStock ? 'Stok Habis' : (cur.unlimited ? 'Stok: Unlimited' : 'Stok: ' + cur.stock);
+  const buyLabel = p.type === 'rent' ? (buyChoice === 'saldo' ? 'Sewa Sekarang' : 'Lanjut sewa') : (buyChoice === 'saldo' ? 'Beli Sekarang' : 'Lanjut ke pembayaran');
   return `
     <button class="back" data-go="produk" data-anim>${ic('back')} Kembali ke produk</button>
     <section class="detail glass" data-anim>
@@ -466,7 +486,10 @@ function viewDetail(){
         ${vars.length ? `
         <div class="muted small">Pilih paket</div>
         <div class="vchips">${vars.map(v => `<button type="button" class="vchip ${v === sel ? 'on' : ''} ${v.inStock ? '' : 'out'}" data-act="variant" data-v="${esc(v.id)}" ${v.inStock ? '' : 'disabled'}><b>${esc(v.label)}</b><small>${v.inStock ? rp(v.price) : 'Habis'}</small></button>`).join('')}</div>` : ''}
-        <div class="pprice big">${rp(cur.price)}</div>
+        ${plans.length ? `
+        <div class="muted small">Pilih durasi sewa</div>
+        <div class="vchips">${plans.map(r => `<button type="button" class="vchip ${r === selPlan ? 'on' : ''}" data-act="variant" data-v="${esc(r.id)}"><b>${esc(rentLabel(r))}</b><small>${rp(r.price)}</small></button>`).join('')}</div>` : (p.type === 'rent' ? `<p class="muted small">Paket sewa belum diatur admin.</p>` : '')}
+        <div class="pprice big">${rp(price)}</div>
         <span class="badge ${cur.inStock ? 'ok' : 'no'}">${stockLabel}</span>
         <p class="muted">${esc(p.desc)}</p>
         ${p.type === 'panel' ? `
@@ -478,8 +501,8 @@ function viewDetail(){
         <div><small class="muted">Metode pembayaran</small>
           <div class="methods">${buyMethods().map(m => `<button type="button" class="method ${m.id === buyChoice ? 'on' : ''}" data-act="buymethod" data-m="${esc(m.id)}"><b>${esc(m.label)}</b><small>${m.id === 'saldo' ? rp(S.me.balance) : esc(m.sub)}</small></button>`).join('')}</div>
         </div>
-        <p class="muted small">${buyChoice === 'saldo' ? `Saldo kamu: ${rp(S.me.balance)}. Produk file dikirim otomatis setelah pembelian.` : 'Setelah transfer, tekan "Saya sudah bayar". Produk dikirim setelah admin memverifikasi pembayaran.'}</p>
-        <button class="btn full" data-act="buy" data-p="${esc(p.id)}" data-v="${sel ? esc(sel.id) : ''}" data-m="${esc(buyChoice)}" ${cur.inStock ? '' : 'disabled'}>${ic('cart')} ${cur.inStock ? (buyChoice === 'saldo' ? 'Beli Sekarang' : 'Lanjut ke pembayaran') : 'Stok Habis'}</button>
+        <p class="muted small">${buyChoice === 'saldo' ? `Saldo kamu: ${rp(S.me.balance)}. ${p.type === 'rent' ? 'Sewa aktif setelah pembayaran berhasil.' : 'Produk file dikirim otomatis setelah pembelian.'}` : 'Setelah transfer, tekan "Saya sudah bayar". Produk dikirim setelah admin memverifikasi pembayaran.'}</p>
+        <button class="btn full" data-act="buy" data-p="${esc(p.id)}" data-v="${sel ? esc(sel.id) : ''}" data-r="${selPlan ? esc(selPlan.id) : ''}" data-m="${esc(buyChoice)}" ${cur.inStock && (p.type !== 'rent' || selPlan) ? '' : 'disabled'}>${ic('cart')} ${cur.inStock ? buyLabel : 'Stok Habis'}</button>
       </div>
     </section>`;
 }
@@ -516,6 +539,7 @@ function viewRiwayat(){
           <div><b>${esc(t.name)}</b><div class="muted small">${esc(t.id)} · ${fmtDate(t.createdAt)}</div></div>
           <div class="right"><b class="neon">${rp(t.price)}</b>${statusBadge(t.status)}</div>
         </div>
+        ${t.type === 'rent' && t.rentLabel ? `<div class="muted small">Paket: ${esc(t.rentLabel)}${t.rentExpiresAt ? ' · Berlaku s/d ' + fmtExpiry(t.rentExpiresAt) : ''}</div>` : ''}
         ${t.deliveryLink ? `<a class="btn small" href="${esc(t.deliveryLink)}" target="_blank" rel="noopener" style="align-self:flex-start">${ic('link')} Buka produk</a>` : ''}
         ${t.deliveryText ? `<pre class="delivery">${esc(t.deliveryText)}</pre>` : ''}
         ${t.manual && ['Menunggu pembayaran','Verifikasi admin'].includes(t.status) ? `<button class="btn small" data-go="pay" data-p="${esc(t.id)}" style="align-self:flex-start">${t.status === 'Menunggu pembayaran' ? 'Bayar' : 'Lihat'}</button>` : ''}
@@ -760,7 +784,43 @@ function viewDashboard(){
       </div>`).join('') || `<div class="empty glass" data-anim>Belum ada transaksi</div>`}`;
 }
 
+
+function rentPlansHTML(p){
+  const rs = p.rentPlans || [];
+  return `
+    <details class="vbox" data-rp="${esc(p.id)}" open>
+      <summary>Paket sewa per hari / bulan (${rs.length})</summary>
+      <p class="muted small">Atur harga sewa bot (atau produk sewa lain) per hari atau per bulan. Pembeli memilih paket saat checkout.</p>
+      ${rs.map(r => `
+      <form class="rentform" data-rp="${esc(p.id)}" data-rid="${esc(r.id)}">
+        <input name="label" value="${esc(r.label || '')}" maxlength="40" placeholder="Label (opsional)" style="width:110px">
+        <select name="unit" aria-label="Satuan">
+          <option value="day" ${r.unit === 'day' ? 'selected' : ''}>Hari</option>
+          <option value="month" ${r.unit === 'month' ? 'selected' : ''}>Bulan</option>
+        </select>
+        <input name="duration" type="number" min="1" max="3650" value="${Number(r.duration)}" aria-label="Durasi" required style="width:70px">
+        <input name="price" type="number" min="0" value="${Number(r.price)}" aria-label="Harga" required>
+        <button class="badge-btn ok" type="submit">Simpan</button>
+        <button class="icon-btn danger" type="button" data-act="rdel" data-p="${esc(p.id)}" data-r="${esc(r.id)}" title="Hapus paket">${ic('trash')}</button>
+      </form>`).join('') || '<div class="muted small">Belum ada paket sewa.</div>'}
+
+      <h4>Tambah paket sewa</h4>
+      <form class="rentadd rentform" data-rp="${esc(p.id)}">
+        <input name="label" placeholder="Label opsional" maxlength="40" style="width:110px">
+        <select name="unit">
+          <option value="day">Hari</option>
+          <option value="month">Bulan</option>
+        </select>
+        <input name="duration" type="number" min="1" max="3650" value="1" required style="width:70px" placeholder="Durasi">
+        <input name="price" type="number" min="0" placeholder="Harga" required>
+        <button class="btn small" type="submit">${ic('plus')} Tambah paket</button>
+      </form>
+      <p class="muted small">Contoh: 1 hari, 7 hari, 1 bulan, 3 bulan. Harga kartu produk mengikuti paket termurah.</p>
+    </details>`;
+}
+
 function variantsHTML(p){
+
   const vs = p.variants || [];
   return `
     <details class="vbox" data-vp="${esc(p.id)}" ${openVar.has(p.id) ? 'open' : ''}>
@@ -825,7 +885,7 @@ function viewKelola(){
     : '<option value="">Belum ada kategori</option>';
   return `
     <h2 class="title" data-anim>Kelola Produk</h2>
-    <p class="muted small" data-anim>Atur kategori, harga, stok, foto, jenis produk, dan daftar link. Setiap pembeli mendapat satu link yang berbeda.</p>
+    <p class="muted small" data-anim>Atur kategori, harga, stok, foto, jenis produk, link, panel, dan paket sewa. Stok unlimited file/sewa cukup 1 link bersama. Stok terbatas: tiap pembeli satu link berbeda.</p>
 
     <h3 class="sub" data-anim>Kategori (${cats.length})</h3>
     <form id="catForm" class="glass inline" data-anim style="padding:14px;margin-top:8px">
@@ -850,7 +910,7 @@ function viewKelola(){
       <div class="row glass manage" data-anim>
         <div class="mi">
           <span class="mthumb">${thumb(p)}</span>
-          <div><b>${esc(p.name)}</b><div class="muted small">${esc(p.cat)} · ${p.type === 'panel' ? 'Panel Pterodactyl' : p.type === 'account' ? 'Akun premium' : 'File / aplikasi'} · ${hasVar(p) ? 'Varian: <b>' + p.variants.length + '</b> (harga &amp; stok per varian)' : 'Stok: <b>' + (p.unlimited ? 'Unlimited' : (Number(p.stock) || 0)) + '</b>'}</div></div>
+          <div><b>${esc(p.name)}</b><div class="muted small">${esc(p.cat)} · ${p.type === 'panel' ? 'Panel Pterodactyl' : p.type === 'account' ? 'Akun premium' : p.type === 'rent' ? 'Sewa' : 'File / aplikasi'} · ${hasVar(p) ? 'Varian: <b>' + p.variants.length + '</b> (harga &amp; stok per varian)' : 'Stok: <b>' + (p.unlimited ? 'Unlimited' : (Number(p.stock) || 0)) + '</b>'}${p.type === 'rent' ? ' · Paket: <b>' + ((p.rentPlans || []).length) + '</b>' : ''}</div></div>
         </div>
         <div class="mctl">
           <label class="photo-btn">${ic('image')} Foto<input type="file" accept="image/*" data-photo="${esc(p.id)}"></label>
@@ -860,13 +920,16 @@ function viewKelola(){
 ${hasVar(p) ? '' : `<form class="stockform" data-stock="${esc(p.id)}">${stockFields(p)}<button class="badge-btn ${p.inStock ? 'ok' : 'no'}" type="submit" title="Simpan stok">Set stok</button></form>`}
           <button class="icon-btn danger" data-act="del" data-p="${esc(p.id)}" title="Hapus produk">${ic('trash')}</button>
         </div>
-        ${p.type === 'file' ? `
+        ${(p.type === 'file' || p.type === 'rent') ? `
         <form class="inline linkform" data-link="${esc(p.id)}" style="width:100%">
-          <div class="linkinfo">${left ? `Link tersisa: <b>${left}</b>. Setiap pembelian mengambil satu link, lalu link itu dihapus dari daftar.` : 'Link habis. Pembelian berikutnya menunggu pengiriman manual dari admin.'}</div>
-          <textarea name="links" rows="3" placeholder="Satu link per baris, diawali https://">${esc((p.links || []).join('\n'))}</textarea>
+          <div class="linkinfo">${p.unlimited
+            ? (left ? 'Stok unlimited: cukup <b>1 link</b> yang sama dikirim ke semua pembeli.' : 'Isi 1 link. Stok unlimited memakai link yang sama untuk semua pembeli.')
+            : (left ? `Link tersisa: <b>${left}</b>. Setiap pembelian mengambil satu link, lalu link itu dihapus dari daftar.` : 'Link habis. Pembelian berikutnya menunggu pengiriman manual dari admin.')}</div>
+          <textarea name="links" rows="${p.unlimited ? 2 : 3}" placeholder="${p.unlimited ? 'https://satu-link-saja.com' : 'Satu link per baris, diawali https://'}">${esc((p.links || []).join('\n'))}</textarea>
           <div class="row-in"><button class="btn small" type="submit">Simpan link</button></div>
         </form>` : ''}
         ${p.type === 'panel' ? panelFormHTML(p) : ''}
+        ${p.type === 'rent' ? rentPlansHTML(p) : ''}
         ${variantsHTML(p)}
       </div>`;
     }).join('')}
@@ -888,8 +951,9 @@ ${hasVar(p) ? '' : `<form class="stockform" data-stock="${esc(p.id)}">${stockFie
           <option value="file">File / aplikasi (link otomatis)</option>
           <option value="account">Akun premium (admin kirim manual)</option>
           <option value="panel">Panel Pterodactyl (dibuat otomatis, perlu pengaturan API)</option>
+          <option value="rent">Sewa (bot WA dll, per hari/bulan)</option>
         </select></label>
-        <label class="field">Daftar link (untuk file/aplikasi, satu per baris)<textarea name="links" rows="3" placeholder="https://link-1.com"></textarea></label>
+        <label class="field">Daftar link (file/sewa; unlimited = 1 link bersama)<textarea name="links" rows="3" placeholder="https://link-1.com"></textarea></label>
         <label class="field">Produk populer<select name="popular"><option value="0">Tidak</option><option value="1">Ya, tampil di slider</option></select></label>
         <label class="field">Stok (jika produk punya varian, diatur per varian)<span class="stockrow">${stockFields({stock:1})}</span></label>
         <label class="field">Ikon cadangan (jika tanpa foto)<select name="icon">
@@ -931,27 +995,33 @@ async function logout(){
   go('home');
 }
 
-async function buy(id, variantId, method){
+async function buy(id, variantId, method, rentPlanId){
   const pu = document.getElementById('panelUser'), pp = document.getElementById('panelPass');
   const panelBody = pu && pp ? {panelUser: pu.value.trim().toLowerCase(), panelPass: pp.value} : {};
   if(pu && pp){
     if(!/^[a-z0-9_]{3,20}$/.test(panelBody.panelUser)) return toast('Username panel 3-20 karakter: huruf kecil, angka, atau _');
     if(panelBody.panelPass.length < 8) return toast('Password panel minimal 8 karakter');
   }
+  const body = {
+    productId: id,
+    variantId: variantId || undefined,
+    rentPlanId: rentPlanId || undefined,
+    ...panelBody
+  };
   if(method && method !== 'saldo'){
     try{
-      const r = await api('/api/purchase', {method:'POST', body:{productId:id, variantId: variantId || undefined, method, ...panelBody}});
+      const r = await api('/api/purchase', {method:'POST', body:{...body, method}});
       await refresh();
       toast('Pesanan dibuat, selesaikan pembayaran');
       return go('pay', r.transaction.id);
     }catch(e){ toast(e.message); return; }
   }
   try{
-    const r = await api('/api/purchase', {method:'POST', body:{productId:id, variantId: variantId || undefined, ...panelBody}});
+    const r = await api('/api/purchase', {method:'POST', body});
     panelDraft = {u:'', p:''};
     await refresh();
     if(r.transaction.deliveryLink){
-      toast('Pembelian sukses, produk sudah dikirim');
+      toast(r.transaction.type === 'rent' ? 'Sewa aktif, akses sudah dikirim' : 'Pembelian sukses, produk sudah dikirim');
     } else {
       toast(r.transaction.status === 'Diproses' ? 'Pesanan diterima, panel sedang dibuat' : 'Pesanan dibuat, admin akan mengirim akun');
     }
@@ -1017,7 +1087,7 @@ document.addEventListener('click', async e => {
   if(actEl){
     const a = actEl.dataset.act, id = actEl.dataset.p;
     try{
-      if(a === 'buy') return buy(id, actEl.dataset.v, actEl.dataset.m);
+      if(a === 'buy') return buy(id, actEl.dataset.v, actEl.dataset.m, actEl.dataset.r);
       if(a === 'buy-open') return openBuyModal(id);
       if(a === 'buy-close') return closeBuyModal();
       if(a === 'buy-confirm'){
@@ -1036,6 +1106,12 @@ document.addEventListener('click', async e => {
         if(!confirm('Hapus varian ini?')) return;
         await api('/api/admin/products/' + id + '/variants/' + actEl.dataset.v, {method:'DELETE'});
         toast('Varian dihapus');
+        return reload();
+      }
+      if(a === 'rdel'){
+        if(!confirm('Hapus paket sewa ini?')) return;
+        await api('/api/admin/products/' + id + '/rent-plans/' + actEl.dataset.r, {method:'DELETE'});
+        toast('Paket sewa dihapus');
         return reload();
       }
       if(a === 'google') return openGooglePicker();
@@ -1276,6 +1352,20 @@ document.addEventListener('submit', async e => {
       if(!stockOk(fd)){ toast('Stok harus bilangan bulat 0 atau lebih'); return; }
       await api('/api/admin/products/' + f.dataset.vp + '/variants', {method:'POST', body:{label: fd.label, price: fd.price, ...stockBody(fd)}});
       toast('Varian ditambahkan');
+      return reload();
+    }
+    if(f.classList.contains('rentadd')){
+      await api('/api/admin/products/' + f.dataset.rp + '/rent-plans', {method:'POST', body:{
+        label: fd.label || '', unit: fd.unit, duration: fd.duration, price: fd.price
+      }});
+      toast('Paket sewa ditambahkan');
+      return reload();
+    }
+    if(f.classList.contains('rentform') && !f.classList.contains('rentadd')){
+      await api('/api/admin/products/' + f.dataset.rp + '/rent-plans/' + f.dataset.rid, {method:'PATCH', body:{
+        label: fd.label || '', unit: fd.unit, duration: fd.duration, price: fd.price
+      }});
+      toast('Paket sewa disimpan');
       return reload();
     }
     if(f.classList.contains('varform')){
