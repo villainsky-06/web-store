@@ -742,7 +742,7 @@ app.post('/api/purchase', auth, async (req, res) => {
   let variant = null;
   if (product.variants.length) {
     variant = product.variants.find(v => v.id === req.body.variantId);
-    if (!variant) return res.status(400).json({ error: 'Pilih varian terlebih dahulu' });
+    if (!variant) return res.status(400).json({ error: 'Pilih variant terlebih dahulu' });
   }
   const target = variant || product;
   if (!avail(target)) return res.status(400).json({ error: 'Stok habis' });
