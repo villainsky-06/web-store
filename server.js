@@ -43,15 +43,38 @@ function migrateDb() {
       id: String(v.id), label: String(v.label), price: Math.max(0, parseInt(v.price, 10) || 0),
       stock: Number.isInteger(v.stock) && v.stock >= 0 ? v.stock : 0, unlimited: !!v.unlimited
     }));
+    /* Sewa: harga per hari / per bulan (bukan daftar paket tetap) */
+    const rc = p.rentConfig && typeof p.rentConfig === 'object' ? p.rentConfig : {};
+    let pricePerDay = Math.max(0, parseInt(rc.pricePerDay, 10) || 0);
+    let pricePerMonth = Math.max(0, parseInt(rc.pricePerMonth, 10) || 0);
+    /* Migrasi paket lama → ambil harga unit terkecil sebagai rate */
     if (!Array.isArray(p.rentPlans)) p.rentPlans = [];
-    p.rentPlans = p.rentPlans.filter(r => r && r.id && (r.unit === 'day' || r.unit === 'month')).map(r => ({
-      id: String(r.id),
-      unit: r.unit === 'month' ? 'month' : 'day',
-      duration: Math.max(1, parseInt(r.duration, 10) || 1),
-      price: Math.max(0, parseInt(r.price, 10) || 0),
-      label: String(r.label || '').trim() || null
-    }));
-    if (p.type === 'rent' && !p.unlimited && (!Number.isInteger(p.stock) || p.stock < 0)) p.stock = 10;
+    if ((!pricePerDay && !pricePerMonth) && p.rentPlans.length) {
+      for (const r of p.rentPlans) {
+        const d = Math.max(1, parseInt(r.duration, 10) || 1);
+        const pr = Math.max(0, parseInt(r.price, 10) || 0);
+        if (r.unit === 'month') {
+          const unit = Math.floor(pr / d);
+          if (unit > 0 && (!pricePerMonth || unit < pricePerMonth)) pricePerMonth = unit;
+        } else {
+          const unit = Math.floor(pr / d);
+          if (unit > 0 && (!pricePerDay || unit < pricePerDay)) pricePerDay = unit;
+        }
+      }
+    }
+    p.rentConfig = {
+      pricePerDay,
+      pricePerMonth,
+      minDays: Math.max(1, parseInt(rc.minDays, 10) || 1),
+      maxDays: Math.max(1, parseInt(rc.maxDays, 10) || 365),
+      minMonths: Math.max(1, parseInt(rc.minMonths, 10) || 1),
+      maxMonths: Math.max(1, parseInt(rc.maxMonths, 10) || 24)
+    };
+    if (p.type === 'rent') {
+      const rates = [pricePerDay, pricePerMonth].filter(n => n > 0);
+      if (rates.length) p.price = Math.min(...rates);
+      if (!p.unlimited && (!Number.isInteger(p.stock) || p.stock < 0)) p.stock = 10;
+    }
     syncStock(p);
   }
   for (const u of Object.values(db.users)) {
@@ -226,11 +249,10 @@ function soldLinks(productId) {
 
 /* Stok: angka, atau unlimited (tidak terbatas). Produk dengan varian (mis. RAM) mengatur stok dan harga per varian. */
 function avail(o) { return !!o.unlimited || o.stock > 0; }
-/* Label paket sewa untuk tampilan */
-function rentPlanLabel(r) {
-  if (r.label) return r.label;
-  const n = r.duration;
-  if (r.unit === 'month') return n + ' Bulan';
+/* Label durasi sewa */
+function rentDurationLabel(unit, duration) {
+  const n = Math.max(1, parseInt(duration, 10) || 1);
+  if (unit === 'month') return n + ' Bulan';
   return n + ' Hari';
 }
 /* Hitung tanggal berakhir sewa dari sekarang */
@@ -240,6 +262,31 @@ function rentExpiresAt(unit, duration) {
   if (unit === 'month') d.setMonth(d.getMonth() + n);
   else d.setDate(d.getDate() + n);
   return d.toISOString();
+}
+/* Validasi & hitung harga sewa dari rate admin */
+function calcRent(product, unit, duration) {
+  const cfg = product.rentConfig || {};
+  const u = unit === 'month' ? 'month' : 'day';
+  const n = parseInt(duration, 10);
+  if (!Number.isInteger(n) || n < 1) throw new Error('Durasi sewa tidak valid');
+  if (u === 'month') {
+    const rate = Math.max(0, parseInt(cfg.pricePerMonth, 10) || 0);
+    if (!rate) throw new Error('Sewa per bulan belum diaktifkan admin');
+    const min = Math.max(1, parseInt(cfg.minMonths, 10) || 1);
+    const max = Math.max(min, parseInt(cfg.maxMonths, 10) || 24);
+    if (n < min || n > max) throw new Error(`Durasi sewa bulan: ${min}–${max}`);
+    return { unit: u, duration: n, price: rate * n, rate, label: rentDurationLabel(u, n) };
+  }
+  const rate = Math.max(0, parseInt(cfg.pricePerDay, 10) || 0);
+  if (!rate) throw new Error('Sewa per hari belum diaktifkan admin');
+  const min = Math.max(1, parseInt(cfg.minDays, 10) || 1);
+  const max = Math.max(min, parseInt(cfg.maxDays, 10) || 365);
+  if (n < min || n > max) throw new Error(`Durasi sewa hari: ${min}–${max}`);
+  return { unit: u, duration: n, price: rate * n, rate, label: rentDurationLabel(u, n) };
+}
+function rentReady(product) {
+  const c = product.rentConfig || {};
+  return (parseInt(c.pricePerDay, 10) || 0) > 0 || (parseInt(c.pricePerMonth, 10) || 0) > 0;
 }
 
 function syncStock(p) {
@@ -742,26 +789,28 @@ app.post('/api/purchase', auth, async (req, res) => {
   let variant = null;
   if (product.variants.length) {
     variant = product.variants.find(v => v.id === req.body.variantId);
-    if (!variant) return res.status(400).json({ error: 'Pilih variant terlebih dahulu' });
+    if (!variant) return res.status(400).json({ error: 'Pilih varian terlebih dahulu' });
   }
   const target = variant || product;
   if (!avail(target)) return res.status(400).json({ error: 'Stok habis' });
   let price = target === variant ? variant.price : product.price;
 
-  /* Produk sewa: pilih paket (hari/bulan) dulu supaya harga benar sebelum potong saldo */
-  let rentPlan = null;
+  /* Produk sewa: unit (hari/bulan) + jumlah, harga = rate admin × jumlah */
+  let rentInfo = null;
   let rentMeta = {};
   if (product.type === 'rent') {
-    const plans = product.rentPlans || [];
-    if (!plans.length) return res.status(400).json({ error: 'Paket sewa belum diatur oleh admin' });
-    rentPlan = plans.find(r => r.id === req.body.rentPlanId);
-    if (!rentPlan) return res.status(400).json({ error: 'Pilih paket sewa terlebih dahulu' });
-    price = rentPlan.price;
+    if (!rentReady(product)) return res.status(400).json({ error: 'Harga sewa belum diatur oleh admin' });
+    try {
+      rentInfo = calcRent(product, req.body.rentUnit, req.body.rentDuration);
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
+    price = rentInfo.price;
     rentMeta = {
-      rentPlanId: rentPlan.id,
-      rentUnit: rentPlan.unit,
-      rentDuration: rentPlan.duration,
-      rentLabel: rentPlanLabel(rentPlan),
+      rentUnit: rentInfo.unit,
+      rentDuration: rentInfo.duration,
+      rentRate: rentInfo.rate,
+      rentLabel: rentInfo.label,
       rentExpiresAt: null
     };
   }
@@ -795,7 +844,7 @@ app.post('/api/purchase', auth, async (req, res) => {
 
   const itemName = variant
     ? `${product.name} (${variant.label})`
-    : (rentPlan ? `${product.name} (${rentPlanLabel(rentPlan)})` : product.name);
+    : (rentInfo ? `${product.name} (${rentInfo.label})` : product.name);
   const isFile = product.type === 'file' || product.type === 'rent';
   /* Unlimited: satu link dipakai bersama semua pembeli. Stok terbatas: tiap pembeli ambil link berbeda dari daftar. */
   const link = isFile
@@ -829,8 +878,8 @@ app.post('/api/purchase', auth, async (req, res) => {
   }
 
   const delivered = !!link;
-  if (product.type === 'rent' && rentPlan) {
-    rentMeta.rentExpiresAt = rentExpiresAt(rentPlan.unit, rentPlan.duration);
+  if (product.type === 'rent' && rentInfo) {
+    rentMeta.rentExpiresAt = rentExpiresAt(rentInfo.unit, rentInfo.duration);
   }
   const trx = {
     id: newTrxId(),
@@ -957,7 +1006,7 @@ app.post('/api/admin/products', auth, adminOnly, (req, res) => {
   const p = {
     id: 'p' + Date.now().toString(36),
     name, cat: canonicalCat(cat), price: Math.max(0, price),
-    stock, unlimited, variants: [], rentPlans: [], inStock: unlimited || stock > 0, popular: b.popular === true, icon: b.icon || 'package', img: b.img || null,
+    stock, unlimited, variants: [], rentConfig: { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 }, inStock: unlimited || stock > 0, popular: b.popular === true, icon: b.icon || 'package', img: b.img || null,
     type: ptype,
     links,
     desc: String(b.desc || '').trim() || '-'
@@ -1009,7 +1058,9 @@ app.patch('/api/admin/products/:id', auth, adminOnly, (req, res) => {
   if ('type' in req.body && ['account', 'panel', 'rent', 'file'].includes(req.body.type)) {
     p.type = req.body.type;
   }
-  if (!Array.isArray(p.rentPlans)) p.rentPlans = [];
+  if (!p.rentConfig || typeof p.rentConfig !== 'object') {
+    p.rentConfig = { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 };
+  }
   syncStock(p);
   saveDb();
   res.json({ product: p });
@@ -1082,73 +1133,35 @@ app.delete('/api/admin/products/:id/variants/:vid', auth, adminOnly, (req, res) 
   res.json({ product: p });
 });
 
-/* ---------- Admin: paket sewa (per hari / per bulan + harga) ---------- */
-function parseRentPlan(b, base) {
-  const out = { ...(base || {}) };
-  const unit = String(b.unit || out.unit || 'day').toLowerCase();
-  if (unit !== 'day' && unit !== 'month') throw new Error('Satuan sewa harus day atau month');
-  out.unit = unit;
-  const duration = Number(b.duration !== undefined ? b.duration : out.duration);
-  if (!Number.isInteger(duration) || duration < 1 || duration > 3650) throw new Error('Durasi sewa 1–3650');
-  out.duration = duration;
-  const price = Number(b.price !== undefined ? b.price : out.price);
-  if (!Number.isInteger(price) || price < 0 || price > 1e9) throw new Error('Harga sewa harus bilangan bulat 0 atau lebih');
-  out.price = price;
-  if ('label' in b) {
-    const l = String(b.label || '').trim().replace(/\s+/g, ' ');
-    out.label = l ? l.slice(0, 40) : null;
-  } else if (!('label' in out)) {
-    out.label = null;
-  }
+/* ---------- Admin: pengaturan sewa (harga per hari / per bulan) ---------- */
+function parseRentConfig(b, base) {
+  const out = { ...(base || { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 }) };
+  const intField = (key, min, max, label) => {
+    if (!(key in b)) return;
+    const n = Number(b[key]);
+    if (b[key] === '' || !Number.isInteger(n) || n < min || n > max) throw new Error(`${label} tidak valid`);
+    out[key] = n;
+  };
+  intField('pricePerDay', 0, 1e9, 'Harga per hari');
+  intField('pricePerMonth', 0, 1e9, 'Harga per bulan');
+  intField('minDays', 1, 3650, 'Min hari');
+  intField('maxDays', 1, 3650, 'Max hari');
+  intField('minMonths', 1, 120, 'Min bulan');
+  intField('maxMonths', 1, 120, 'Max bulan');
+  if (out.maxDays < out.minDays) out.maxDays = out.minDays;
+  if (out.maxMonths < out.minMonths) out.maxMonths = out.minMonths;
   return out;
 }
 
-app.post('/api/admin/products/:id/rent-plans', auth, adminOnly, (req, res) => {
+app.patch('/api/admin/products/:id/rent', auth, adminOnly, (req, res) => {
   const p = db.products.find(x => x.id === req.params.id);
   if (!p) return res.status(404).json({ error: 'Produk tidak ditemukan' });
-  if (p.type !== 'rent') return res.status(400).json({ error: 'Hanya produk jenis Sewa yang punya paket sewa' });
-  if (!Array.isArray(p.rentPlans)) p.rentPlans = [];
-  const items = Array.isArray(req.body.items) ? req.body.items : [req.body];
-  if (!items.length || items.length > 20) return res.status(400).json({ error: 'Jumlah paket tidak valid' });
-  const added = [];
-  try {
-    for (const it of items) {
-      const r = parseRentPlan(it, {});
-      const key = r.unit + ':' + r.duration;
-      if (p.rentPlans.some(x => x.unit + ':' + x.duration === key) || added.some(x => x.unit + ':' + x.duration === key)) continue;
-      added.push({ id: 'r' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex'), ...r });
-    }
-  } catch (e) { return res.status(400).json({ error: e.message }); }
-  if (!added.length) return res.status(409).json({ error: 'Paket dengan durasi itu sudah ada' });
-  if (p.rentPlans.length + added.length > 30) return res.status(400).json({ error: 'Maksimal 30 paket sewa per produk' });
-  p.rentPlans.push(...added);
-  /* Harga produk = paket termurah untuk tampilan kartu */
-  p.price = Math.min(...p.rentPlans.map(r => r.price));
-  saveDb();
-  res.json({ product: p, added: added.length });
-});
-
-app.patch('/api/admin/products/:id/rent-plans/:rid', auth, adminOnly, (req, res) => {
-  const p = db.products.find(x => x.id === req.params.id);
-  const r = p && (p.rentPlans || []).find(x => x.id === req.params.rid);
-  if (!r) return res.status(404).json({ error: 'Paket sewa tidak ditemukan' });
-  let upd;
-  try { upd = parseRentPlan(req.body, r); } catch (e) { return res.status(400).json({ error: e.message }); }
-  const key = upd.unit + ':' + upd.duration;
-  if ((p.rentPlans || []).some(x => x !== r && x.unit + ':' + x.duration === key)) {
-    return res.status(409).json({ error: 'Paket dengan durasi itu sudah ada' });
-  }
-  Object.assign(r, upd);
-  p.price = Math.min(...p.rentPlans.map(x => x.price));
-  saveDb();
-  res.json({ product: p });
-});
-
-app.delete('/api/admin/products/:id/rent-plans/:rid', auth, adminOnly, (req, res) => {
-  const p = db.products.find(x => x.id === req.params.id);
-  if (!p || !(p.rentPlans || []).some(x => x.id === req.params.rid)) return res.status(404).json({ error: 'Paket sewa tidak ditemukan' });
-  p.rentPlans = p.rentPlans.filter(x => x.id !== req.params.rid);
-  if (p.rentPlans.length) p.price = Math.min(...p.rentPlans.map(x => x.price));
+  if (p.type !== 'rent') return res.status(400).json({ error: 'Hanya produk jenis Sewa yang punya pengaturan sewa' });
+  let cfg;
+  try { cfg = parseRentConfig(req.body, p.rentConfig); } catch (e) { return res.status(400).json({ error: e.message }); }
+  p.rentConfig = cfg;
+  const rates = [cfg.pricePerDay, cfg.pricePerMonth].filter(n => n > 0);
+  if (rates.length) p.price = Math.min(...rates);
   saveDb();
   res.json({ product: p });
 });
