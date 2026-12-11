@@ -2,4 +2,3 @@ node_modules
 .env
 data/
 data/.key
-data/db.js
