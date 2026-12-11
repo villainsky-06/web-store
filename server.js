@@ -8,7 +8,9 @@ const path = require('path');
 const env = process.env;
 const PORT = Number(env.PORT) || 3000;
 const STORE_NAME = env.STORE_NAME || 'DAMSSTORE';
-const DB_FILE = path.join(__dirname, 'data', 'db.json');
+/* Folder data bisa dipindah ke Volume Railway lewat DATA_DIR (mis. /data) supaya tidak hilang saat redeploy */
+const DATA_DIR = env.DATA_DIR ? path.resolve(env.DATA_DIR) : path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
 const AVATAR_MAX_CHARS = 400000; /* ±300 KB setelah base64 */
 
 /* ================= DATABASE (file JSON sederhana) ================= */
@@ -537,7 +539,7 @@ let _dataKey = null;
 function dataKey() {
   if (_dataKey) return _dataKey;
   if (env.DATA_KEY) { _dataKey = crypto.createHash('sha256').update(String(env.DATA_KEY)).digest(); return _dataKey; }
-  const file = path.join(__dirname, 'data', '.key');
+  const file = path.join(DATA_DIR, '.key');
   if (!fs.existsSync(file)) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
