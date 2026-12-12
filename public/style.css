@@ -338,3 +338,9 @@ img.proof.zoom{max-height:80vh;cursor:zoom-out}
 .owner-box{display:flex;flex-direction:column;gap:8px;margin-top:10px;padding:12px;border-radius:12px;border:1px dashed rgba(37,211,102,.4);background:rgba(37,211,102,.06)}
 .owner-wa{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;color:#25d366;border-color:rgba(37,211,102,.5)}
 .owner-wa .ic{width:16px;height:16px}
+
+/* ===== Tab Kelola: Daftar Produk / Tambah Produk ===== */
+.seg{display:flex;gap:6px;padding:6px;margin:12px 0 4px;border-radius:999px;background:var(--field);border:1px solid var(--glass-border)}
+.seg-btn{flex:1;padding:10px 12px;border-radius:999px;border:0;background:transparent;color:var(--muted);font:600 13px Inter,sans-serif;cursor:pointer;transition:background .25s,color .25s,box-shadow .25s}
+.seg-btn:hover{color:var(--text)}
+.seg-btn.on{background:linear-gradient(90deg,var(--neon),var(--neon2));color:#001018;box-shadow:var(--glow)}
