@@ -43,38 +43,6 @@ function migrateDb() {
       id: String(v.id), label: String(v.label), price: Math.max(0, parseInt(v.price, 10) || 0),
       stock: Number.isInteger(v.stock) && v.stock >= 0 ? v.stock : 0, unlimited: !!v.unlimited
     }));
-    /* Sewa: harga per hari / per bulan (bukan daftar paket tetap) */
-    const rc = p.rentConfig && typeof p.rentConfig === 'object' ? p.rentConfig : {};
-    let pricePerDay = Math.max(0, parseInt(rc.pricePerDay, 10) || 0);
-    let pricePerMonth = Math.max(0, parseInt(rc.pricePerMonth, 10) || 0);
-    /* Migrasi paket lama → ambil harga unit terkecil sebagai rate */
-    if (!Array.isArray(p.rentPlans)) p.rentPlans = [];
-    if ((!pricePerDay && !pricePerMonth) && p.rentPlans.length) {
-      for (const r of p.rentPlans) {
-        const d = Math.max(1, parseInt(r.duration, 10) || 1);
-        const pr = Math.max(0, parseInt(r.price, 10) || 0);
-        if (r.unit === 'month') {
-          const unit = Math.floor(pr / d);
-          if (unit > 0 && (!pricePerMonth || unit < pricePerMonth)) pricePerMonth = unit;
-        } else {
-          const unit = Math.floor(pr / d);
-          if (unit > 0 && (!pricePerDay || unit < pricePerDay)) pricePerDay = unit;
-        }
-      }
-    }
-    p.rentConfig = {
-      pricePerDay,
-      pricePerMonth,
-      minDays: Math.max(1, parseInt(rc.minDays, 10) || 1),
-      maxDays: Math.max(1, parseInt(rc.maxDays, 10) || 365),
-      minMonths: Math.max(1, parseInt(rc.minMonths, 10) || 1),
-      maxMonths: Math.max(1, parseInt(rc.maxMonths, 10) || 24)
-    };
-    if (p.type === 'rent') {
-      const rates = [pricePerDay, pricePerMonth].filter(n => n > 0);
-      if (rates.length) p.price = Math.min(...rates);
-      if (!p.unlimited && (!Number.isInteger(p.stock) || p.stock < 0)) p.stock = 10;
-    }
     syncStock(p);
   }
   for (const u of Object.values(db.users)) {
@@ -249,46 +217,6 @@ function soldLinks(productId) {
 
 /* Stok: angka, atau unlimited (tidak terbatas). Produk dengan varian (mis. RAM) mengatur stok dan harga per varian. */
 function avail(o) { return !!o.unlimited || o.stock > 0; }
-/* Label durasi sewa */
-function rentDurationLabel(unit, duration) {
-  const n = Math.max(1, parseInt(duration, 10) || 1);
-  if (unit === 'month') return n + ' Bulan';
-  return n + ' Hari';
-}
-/* Hitung tanggal berakhir sewa dari sekarang */
-function rentExpiresAt(unit, duration) {
-  const d = new Date();
-  const n = Math.max(1, parseInt(duration, 10) || 1);
-  if (unit === 'month') d.setMonth(d.getMonth() + n);
-  else d.setDate(d.getDate() + n);
-  return d.toISOString();
-}
-/* Validasi & hitung harga sewa dari rate admin */
-function calcRent(product, unit, duration) {
-  const cfg = product.rentConfig || {};
-  const u = unit === 'month' ? 'month' : 'day';
-  const n = parseInt(duration, 10);
-  if (!Number.isInteger(n) || n < 1) throw new Error('Durasi sewa tidak valid');
-  if (u === 'month') {
-    const rate = Math.max(0, parseInt(cfg.pricePerMonth, 10) || 0);
-    if (!rate) throw new Error('Sewa per bulan belum diaktifkan admin');
-    const min = Math.max(1, parseInt(cfg.minMonths, 10) || 1);
-    const max = Math.max(min, parseInt(cfg.maxMonths, 10) || 24);
-    if (n < min || n > max) throw new Error(`Durasi sewa bulan: ${min}–${max}`);
-    return { unit: u, duration: n, price: rate * n, rate, label: rentDurationLabel(u, n) };
-  }
-  const rate = Math.max(0, parseInt(cfg.pricePerDay, 10) || 0);
-  if (!rate) throw new Error('Sewa per hari belum diaktifkan admin');
-  const min = Math.max(1, parseInt(cfg.minDays, 10) || 1);
-  const max = Math.max(min, parseInt(cfg.maxDays, 10) || 365);
-  if (n < min || n > max) throw new Error(`Durasi sewa hari: ${min}–${max}`);
-  return { unit: u, duration: n, price: rate * n, rate, label: rentDurationLabel(u, n) };
-}
-function rentReady(product) {
-  const c = product.rentConfig || {};
-  return (parseInt(c.pricePerDay, 10) || 0) > 0 || (parseInt(c.pricePerMonth, 10) || 0) > 0;
-}
-
 function syncStock(p) {
   if (p.variants && p.variants.length) {
     for (const v of p.variants) v.inStock = avail(v);
@@ -308,7 +236,7 @@ function canonicalCat(name) {
 
 /* Link produk tidak pernah dikirim ke publik, hanya diberikan setelah transaksi */
 function publicProduct(p) {
-  const { links, panel, ...rest } = p;
+  const { links, panel, rentInfo, ...rest } = p;
   return rest;
 }
 /* Pengaturan panel ditampilkan ke admin tanpa kunci API: hanya tanda sudah diisi atau belum */
@@ -756,6 +684,13 @@ async function provisionPanel(trxId) {
 const ORDER_OPEN = ['Menunggu pembayaran', 'Verifikasi admin'];
 const newTrxId = () => 'TRX' + Date.now().toString(36).toUpperCase() + crypto.randomBytes(2).toString('hex').toUpperCase();
 
+/* Masa berlaku sewa: dihitung dari waktu mulai, per hari atau per bulan kalender */
+function rentExpiry(start, qty, unit) {
+  const d = new Date(start);
+  if (unit === 'bulan') d.setMonth(d.getMonth() + qty); else d.setDate(d.getDate() + qty);
+  return d;
+}
+
 /* Data transaksi yang dikirim ke browser: link cadangan dan bukti transfer tidak ikut */
 function publicTrx(t) {
   const { reservedLink, proof, panelPass, ...rest } = t;
@@ -772,8 +707,7 @@ function releaseOrder(trx, status) {
   if (product) {
     const target = trx.variantId ? product.variants.find(v => v.id === trx.variantId) : product;
     if (target && !target.unlimited) target.stock += 1;
-    /* Unlimited memakai link bersama: jangan kembalikan link ke antrian */
-    if (trx.reservedLink && !product.unlimited) product.links.unshift(trx.reservedLink);
+    if (trx.reservedLink && trx.linkTaken) product.links.unshift(trx.reservedLink);
     syncStock(product);
   }
   trx.reservedLink = null;
@@ -793,27 +727,14 @@ app.post('/api/purchase', auth, async (req, res) => {
   }
   const target = variant || product;
   if (!avail(target)) return res.status(400).json({ error: 'Stok habis' });
-  let price = target === variant ? variant.price : product.price;
-
-  /* Produk sewa: unit (hari/bulan) + jumlah, harga = rate admin × jumlah */
-  let rentInfo = null;
-  let rentMeta = {};
-  if (product.type === 'rent') {
-    if (!rentReady(product)) return res.status(400).json({ error: 'Harga sewa belum diatur oleh admin' });
-    try {
-      rentInfo = calcRent(product, req.body.rentUnit, req.body.rentDuration);
-    } catch (e) {
-      return res.status(400).json({ error: e.message });
-    }
-    price = rentInfo.price;
-    rentMeta = {
-      rentUnit: rentInfo.unit,
-      rentDuration: rentInfo.duration,
-      rentRate: rentInfo.rate,
-      rentLabel: rentInfo.label,
-      rentExpiresAt: null
-    };
+  /* Sewa: pembeli memilih lama sewa, total = harga per satuan x lama sewa */
+  let rentQty = 1;
+  if (product.type === 'sewa') {
+    rentQty = Number(req.body.qty || 1);
+    const maxQty = product.rentUnit === 'bulan' ? 12 : 365;
+    if (!Number.isInteger(rentQty) || rentQty < 1 || rentQty > maxQty) return res.status(400).json({ error: `Lama sewa 1-${maxQty} ${product.rentUnit === 'bulan' ? 'bulan' : 'hari'}` });
   }
+  const price = (target === variant ? variant.price : product.price) * rentQty;
 
   /* Produk panel: pembeli menentukan username dan password panelnya sendiri */
   let panelUser = null, panelPass = null;
@@ -841,24 +762,22 @@ app.post('/api/purchase', auth, async (req, res) => {
   /* Stok berkurang 1 saat pesanan dibuat (kecuali unlimited). Langkah ini sinkron (tanpa await), jadi dua pembeli tidak bisa mengambil stok terakhir bersamaan. */
   if (!target.unlimited) target.stock -= 1;
   syncStock(product);
-
-  const itemName = variant
-    ? `${product.name} (${variant.label})`
-    : (rentInfo ? `${product.name} (${rentInfo.label})` : product.name);
-  const isFile = product.type === 'file' || product.type === 'rent';
-  /* Unlimited: satu link dipakai bersama semua pembeli. Stok terbatas: tiap pembeli ambil link berbeda dari daftar. */
-  const link = isFile
-    ? (product.unlimited ? (product.links[0] || null) : (product.links.shift() || null))
-    : null;
+  const itemName = variant ? `${product.name} (${variant.label})` : product.name;
+  const isFile = product.type === 'file';
+  /* Stok unlimited: cukup 1 link dan dipakai untuk semua pembeli. Stok terbatas: setiap pembelian mengambil satu link dari daftar. */
+  let link = null, linkTaken = false;
+  if (isFile) {
+    if (target.unlimited) link = product.links[0] || null;
+    else { link = product.links.shift() || null; linkTaken = !!link; }
+  }
 
   /* Pesanan QRIS / e-wallet: link ditahan dulu, baru diberikan setelah admin memverifikasi */
   if (manual) {
     const order = {
       id: newTrxId(), username: user.username, productId: product.id, variantId: variant ? variant.id : null,
       name: itemName, variantLabel: variant ? variant.label : null, price, type: product.type,
-      manual: true, method, status: 'Menunggu pembayaran', reservedLink: link, panelUser, panelPass: panelPass ? enc(panelPass) : null,
-      deliveryLink: null, deliveryText: null, createdAt: new Date().toISOString(),
-      ...rentMeta
+      manual: true, method, status: 'Menunggu pembayaran', reservedLink: link, linkTaken, rentQty, rentUnit: product.rentUnit || 'hari', panelUser, panelPass: panelPass ? enc(panelPass) : null,
+      deliveryLink: null, deliveryText: null, createdAt: new Date().toISOString()
     };
     db.transactions.push(order);
     saveDb();
@@ -877,10 +796,26 @@ app.post('/api/purchase', auth, async (req, res) => {
     return res.json({ transaction: publicTrx(ptrx), balance: user.balance });
   }
 
-  const delivered = !!link;
-  if (product.type === 'rent' && rentInfo) {
-    rentMeta.rentExpiresAt = rentExpiresAt(rentInfo.unit, rentInfo.duration);
+  if (product.type === 'sewa') {
+    const now = new Date();
+    const info = product.rentInfo || null;
+    const srent = {
+      id: newTrxId(), username: user.username, productId: product.id, variantId: null, name: itemName,
+      variantLabel: null, price, type: 'sewa', rentQty, rentUnit: product.rentUnit || 'hari',
+      status: info ? 'Berhasil' : 'Menunggu admin', deliveryLink: null, deliveryText: info,
+      startAt: now.toISOString(), expiresAt: rentExpiry(now, rentQty, product.rentUnit).toISOString(),
+      createdAt: now.toISOString()
+    };
+    db.transactions.push(srent);
+    saveDb();
+    if (!info) {
+      notifyOwner(`<b>SEWA BARU, KIRIM AKSES</b>\nProduk: ${esc(itemName)}\nPembeli: ${esc(user.name)} (@${esc(user.username)})\nLama: ${rentQty} ${esc(srent.rentUnit)}\nID: ${esc(srent.id)}\nKirim akses lewat menu Pesanan Menunggu Pengiriman di Dashboard.`);
+    }
+    notifyChannel(`<b>TRANSAKSI SUKSES</b>\nStore: ${esc(STORE_NAME)}\nProduk: ${esc(itemName)}\nHarga: ${rp(price)}\nStatus: Sewa ${rentQty} ${esc(srent.rentUnit)}\nID: ${esc(srent.id)}`);
+    return res.json({ transaction: publicTrx(srent), balance: user.balance });
   }
+
+  const delivered = !!link;
   const trx = {
     id: newTrxId(),
     username: user.username,
@@ -893,8 +828,7 @@ app.post('/api/purchase', auth, async (req, res) => {
     status: delivered ? 'Berhasil' : 'Menunggu admin',
     deliveryLink: link,
     deliveryText: null,
-    createdAt: new Date().toISOString(),
-    ...rentMeta
+    createdAt: new Date().toISOString()
   };
   db.transactions.push(trx);
   saveDb();
@@ -994,20 +928,16 @@ app.post('/api/admin/products', auth, adminOnly, (req, res) => {
   if (cat.toLowerCase() === 'semua') return res.status(400).json({ error: 'Kategori "Semua" tidak bisa dipakai untuk produk' });
   let links;
   try { links = parseLinks(b.links ?? b.customLink); } catch (e) { return res.status(400).json({ error: e.message }); }
-  /* Panel & sewa biasanya unlimited slot; file unlimited memakai 1 link bersama */
-  const unlimited = b.unlimited === true || b.type === 'panel';
-  const stock = unlimited ? 0 : ((b.stock === undefined || b.stock === '') ? (links.length || 0) : Number(b.stock));
+  /* Panel dibuat otomatis per pesanan, jadi stoknya tidak terbatas */
+  const unlimited = b.unlimited === true || b.type === 'panel' || b.type === 'sewa';
+  const stock = unlimited ? 0 : ((b.stock === undefined || b.stock === '') ? links.length : Number(b.stock));
   if (!Number.isInteger(stock) || stock < 0 || stock > 999999) return res.status(400).json({ error: 'Stok harus bilangan bulat 0 atau lebih' });
-  if (unlimited && (b.type === 'file' || b.type === 'rent') && links.length > 1) {
-    return res.status(400).json({ error: 'Stok unlimited cukup 1 link saja (link yang sama dikirim ke semua pembeli)' });
-  }
 
-  const ptype = ['account', 'panel', 'rent'].includes(b.type) ? b.type : 'file';
   const p = {
     id: 'p' + Date.now().toString(36),
     name, cat: canonicalCat(cat), price: Math.max(0, price),
-    stock, unlimited, variants: [], rentConfig: { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 }, inStock: unlimited || stock > 0, popular: b.popular === true, icon: b.icon || 'package', img: b.img || null,
-    type: ptype,
+    stock, unlimited, variants: [], inStock: unlimited || stock > 0, popular: b.popular === true, icon: b.icon || 'package', img: b.img || null,
+    type: ['account', 'panel', 'sewa'].includes(b.type) ? b.type : 'file',
     links,
     desc: String(b.desc || '').trim() || '-'
   };
@@ -1051,16 +981,6 @@ app.patch('/api/admin/products/:id', auth, adminOnly, (req, res) => {
   p.popular = !!p.popular;
   if (stock !== null) p.stock = stock;
   if (unlimited !== null) p.unlimited = unlimited;
-  /* Unlimited file/rent: cukup satu link bersama */
-  if (p.unlimited && (p.type === 'file' || p.type === 'rent') && p.links.length > 1) {
-    p.links = p.links.slice(0, 1);
-  }
-  if ('type' in req.body && ['account', 'panel', 'rent', 'file'].includes(req.body.type)) {
-    p.type = req.body.type;
-  }
-  if (!p.rentConfig || typeof p.rentConfig !== 'object') {
-    p.rentConfig = { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 };
-  }
   syncStock(p);
   saveDb();
   res.json({ product: p });
@@ -1133,39 +1053,6 @@ app.delete('/api/admin/products/:id/variants/:vid', auth, adminOnly, (req, res) 
   res.json({ product: p });
 });
 
-/* ---------- Admin: pengaturan sewa (harga per hari / per bulan) ---------- */
-function parseRentConfig(b, base) {
-  const out = { ...(base || { pricePerDay: 0, pricePerMonth: 0, minDays: 1, maxDays: 365, minMonths: 1, maxMonths: 24 }) };
-  const intField = (key, min, max, label) => {
-    if (!(key in b)) return;
-    const n = Number(b[key]);
-    if (b[key] === '' || !Number.isInteger(n) || n < min || n > max) throw new Error(`${label} tidak valid`);
-    out[key] = n;
-  };
-  intField('pricePerDay', 0, 1e9, 'Harga per hari');
-  intField('pricePerMonth', 0, 1e9, 'Harga per bulan');
-  intField('minDays', 1, 3650, 'Min hari');
-  intField('maxDays', 1, 3650, 'Max hari');
-  intField('minMonths', 1, 120, 'Min bulan');
-  intField('maxMonths', 1, 120, 'Max bulan');
-  if (out.maxDays < out.minDays) out.maxDays = out.minDays;
-  if (out.maxMonths < out.minMonths) out.maxMonths = out.minMonths;
-  return out;
-}
-
-app.patch('/api/admin/products/:id/rent', auth, adminOnly, (req, res) => {
-  const p = db.products.find(x => x.id === req.params.id);
-  if (!p) return res.status(404).json({ error: 'Produk tidak ditemukan' });
-  if (p.type !== 'rent') return res.status(400).json({ error: 'Hanya produk jenis Sewa yang punya pengaturan sewa' });
-  let cfg;
-  try { cfg = parseRentConfig(req.body, p.rentConfig); } catch (e) { return res.status(400).json({ error: e.message }); }
-  p.rentConfig = cfg;
-  const rates = [cfg.pricePerDay, cfg.pricePerMonth].filter(n => n > 0);
-  if (rates.length) p.price = Math.min(...rates);
-  saveDb();
-  res.json({ product: p });
-});
-
 /* Pengaturan panel: hanya admin yang bisa melihat, kunci API tidak pernah dikembalikan setelah disimpan */
 app.patch('/api/admin/products/:id/panel', auth, adminOnly, (req, res) => {
   const p = db.products.find(x => x.id === req.params.id);
@@ -1219,6 +1106,16 @@ app.post('/api/admin/products/:id/panel/test', auth, adminOnly, async (req, res)
   res.json({ ok: true, message: `Application API tersambung. Client API: ${client}` });
 });
 
+app.patch('/api/admin/products/:id/rent', auth, adminOnly, (req, res) => {
+  const p = db.products.find(x => x.id === req.params.id);
+  if (!p || p.type !== 'sewa') return res.status(404).json({ error: 'Produk sewa tidak ditemukan' });
+  const b = req.body || {};
+  p.rentUnit = b.rentUnit === 'bulan' ? 'bulan' : 'hari';
+  if ('rentInfo' in b) p.rentInfo = String(b.rentInfo || '').trim().slice(0, 2000);
+  saveDb();
+  res.json({ ok: true });
+});
+
 app.delete('/api/admin/products/:id', auth, adminOnly, (req, res) => {
   db.products = db.products.filter(p => p.id !== req.params.id);
   saveDb();
@@ -1270,6 +1167,19 @@ function adminOrder(req, res) {
 app.post('/api/admin/transactions/:id/approve', auth, adminOnly, (req, res) => {
   const t = adminOrder(req, res);
   if (!t) return;
+  if (t.type === 'sewa') {
+    const now = new Date();
+    const info = (db.products.find(p => p.id === t.productId) || {}).rentInfo || null;
+    t.paidAt = now.toISOString();
+    t.startAt = now.toISOString();
+    t.expiresAt = rentExpiry(now, t.rentQty || 1, t.rentUnit).toISOString();
+    t.deliveryText = info;
+    t.status = info ? 'Berhasil' : 'Menunggu admin';
+    saveDb();
+    notifyChannel(`<b>TRANSAKSI SUKSES</b>\nStore: ${esc(STORE_NAME)}\nProduk: ${esc(t.name)}\nMetode: ${esc(methodLabel(t.method))}\nHarga: ${rp(t.price)}\nStatus: Sewa ${t.rentQty} ${esc(t.rentUnit)}\nID: ${esc(t.id)}`);
+    if (!info) notifyOwner(`<b>SEWA SUDAH DIBAYAR, KIRIM AKSES</b>\nProduk: ${esc(t.name)}\nID: ${esc(t.id)}\nKirim akses lewat menu Pesanan Menunggu Pengiriman di Dashboard.`);
+    return res.json({ ok: true });
+  }
   if (t.type === 'panel') {
     t.status = 'Diproses';
     t.paidAt = new Date().toISOString();
@@ -1282,9 +1192,6 @@ app.post('/api/admin/transactions/:id/approve', auth, adminOnly, (req, res) => {
   t.reservedLink = null;
   t.status = t.deliveryLink ? 'Berhasil' : 'Menunggu admin';
   t.paidAt = new Date().toISOString();
-  if (t.type === 'rent' && t.rentUnit && t.rentDuration && !t.rentExpiresAt) {
-    t.rentExpiresAt = rentExpiresAt(t.rentUnit, t.rentDuration);
-  }
   saveDb();
   const delivered = !!t.deliveryLink;
   notifyChannel(
@@ -1330,9 +1237,6 @@ app.post('/api/admin/transactions/:id/deliver', auth, adminOnly, (req, res) => {
   if (link && !LINK_RE.test(link)) return res.status(400).json({ error: 'Link harus diawali http:// atau https://' });
   trx.deliveryLink = link || trx.deliveryLink;
   trx.status = 'Berhasil';
-  if (trx.type === 'rent' && trx.rentUnit && trx.rentDuration && !trx.rentExpiresAt) {
-    trx.rentExpiresAt = rentExpiresAt(trx.rentUnit, trx.rentDuration);
-  }
   saveDb();
   res.json({ transaction: trx });
 });
