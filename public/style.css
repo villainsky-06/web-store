@@ -344,3 +344,9 @@ img.proof.zoom{max-height:80vh;cursor:zoom-out}
 .seg-btn{flex:1;padding:10px 12px;border-radius:999px;border:0;background:transparent;color:var(--muted);font:600 13px Inter,sans-serif;cursor:pointer;transition:background .25s,color .25s,box-shadow .25s}
 .seg-btn:hover{color:var(--text)}
 .seg-btn.on{background:linear-gradient(90deg,var(--neon),var(--neon2));color:#001018;box-shadow:var(--glow)}
+
+/* ===== Telegram, file pesanan, dan pengelola file produk ===== */
+.tgcard{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;margin:12px 0}
+.filemgr{margin-top:12px;padding:12px;border-radius:12px;border:1px dashed var(--glass-border);display:flex;flex-direction:column;gap:6px}
+.fileitem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--field)}
+.upl{cursor:pointer;align-self:flex-start;margin-top:4px}

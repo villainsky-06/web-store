@@ -129,12 +129,13 @@ function readImage(file, cb, max = 320){
 
 /* ============ API ============ */
 async function api(path, opts = {}){
-  const headers = {'Content-Type':'application/json'};
+  const isForm = opts.body instanceof FormData;
+  const headers = isForm ? {} : {'Content-Type':'application/json'};
   if(token) headers.Authorization = 'Bearer ' + token;
   const r = await fetch(path, {
     method: opts.method || 'GET',
     headers,
-    body: opts.body ? JSON.stringify(opts.body) : undefined
+    body: isForm ? opts.body : (opts.body ? JSON.stringify(opts.body) : undefined)
   });
   const data = await r.json().catch(() => ({}));
   if(!r.ok){
@@ -503,11 +504,22 @@ function viewDetail(){
 function viewLogin(){
   const isReg = authMode === 'register';
   const hasGoogle = !!S.config.googleClientId;
+  const fb = !!S.config.firebase;
   return `
     <section class="auth glass" data-anim>
       <div class="brandmini">DAMS<span>STORE</span></div>
       <p class="muted" style="text-align:center;margin-top:10px;font-size:14px">${pending ? 'Silakan masuk untuk melanjutkan.' : 'Masuk untuk mengakses akunmu.'}</p>
       ${hasGoogle ? `<button class="btn google full" data-act="google" style="margin-top:18px">${GOOGLE_G} Lanjutkan dengan Google</button><div class="divider">atau</div>` : ''}
+      ${fb ? `
+      <button class="btn google full" data-act="fb-google" style="margin-top:${hasGoogle ? 10 : 18}px">${GOOGLE_G} ${isReg ? 'Daftar' : 'Masuk'} dengan Google</button>
+      <div class="divider">atau dengan email</div>
+      <form id="fbForm" class="form">
+        ${isReg ? `<label class="field">Nama lengkap<input name="name" required></label>` : ''}
+        <label class="field">Email<input name="email" type="email" required autocomplete="email"></label>
+        <label class="field">Password<input name="password" type="password" required minlength="${isReg ? 8 : 1}" autocomplete="${isReg ? 'new-password' : 'current-password'}"></label>
+        <button class="btn full" type="submit">${ic('lock')} ${isReg ? 'Daftar dengan Email' : 'Masuk dengan Email'}</button>
+      </form>
+      <div class="divider">atau pakai username</div>` : ''}
       <div class="tabs">
         <button class="${!isReg ? 'on' : ''}" data-act="authmode" data-m="login">Masuk</button>
         <button class="${isReg ? 'on' : ''}" data-act="authmode" data-m="register">Daftar</button>
@@ -515,7 +527,7 @@ function viewLogin(){
       <form id="authForm" class="form">
         ${isReg ? `<label class="field">Nama lengkap<input name="name" required></label>` : ''}
         <label class="field">Username<input name="username" required autocomplete="username"></label>
-        <label class="field">Password<input name="password" type="password" required minlength="6" autocomplete="${isReg ? 'new-password' : 'current-password'}"></label>
+        <label class="field">Password<input name="password" type="password" required minlength="${isReg ? 8 : 1}" autocomplete="${isReg ? 'new-password' : 'current-password'}"></label>
         ${authErr ? `<div class="err">${esc(authErr)}</div>` : ''}
         <button class="btn full" type="submit">${ic('lock')} ${isReg ? 'Daftar & Masuk' : 'Masuk'}</button>
       </form>
@@ -537,6 +549,7 @@ function viewRiwayat(){
         ${t.manual && ['Menunggu pembayaran','Verifikasi admin'].includes(t.status) ? `<button class="btn small" data-go="pay" data-p="${esc(t.id)}" style="align-self:flex-start">${t.status === 'Menunggu pembayaran' ? 'Bayar' : 'Lihat'}</button>` : ''}
         ${t.type === 'sewa' && t.expiresAt ? `<div class="muted small">Sewa ${t.rentQty} ${t.rentUnit === 'bulan' ? 'bulan' : 'hari'}, berlaku sampai ${fmtDate(t.expiresAt)}${new Date(t.expiresAt) < new Date() ? ' (sudah berakhir)' : ''}</div>` : ''}
         ${t.status === 'Diproses' ? `<p class="muted small">Panel sedang dibuat, mohon tunggu sebentar. Data login akan muncul di sini.</p>` : ''}
+        ${(t.downloads || []).map(d => `<button class="btn small" data-act="dl" data-t="${esc(d.token)}" data-n="${esc(d.name)}" style="align-self:flex-start">${ic('check')} Unduh ${esc(d.name)} ${d.left > 0 ? `<span class="muted small">(sisa ${d.left}x)</span>` : '<span class="muted small">(batas habis)</span>'}</button>`).join('')}
         ${PAID_WAIT.includes(t.status) ? ownerContactHTML(t) : ''}
         ${t.status === 'Menunggu admin' ? `<p class="muted small">Pesanan sudah dibayar dan sedang diproses admin. Detail akan muncul di sini.</p>` : ''}
       </div>`).join('')
@@ -548,6 +561,7 @@ function viewProfile(){
   const total = S.transactions.reduce((a, t) => a + t.price, 0);
   return `
     <h2 class="title" data-anim>Profil Saya</h2>
+    ${telegramCardHTML()}
     <section class="profile glass" data-anim>
       <div class="pava">${avatarHTML(u)}</div>
       <div class="avtools">
@@ -932,6 +946,7 @@ ${hasVar(p) ? '' : `<form class="stockform" data-stock="${esc(p.id)}">${stockFie
           <textarea name="links" rows="3" placeholder="Satu link per baris, diawali https://">${esc((p.links || []).join('\n'))}</textarea>
           <div class="row-in"><button class="btn small" type="submit">Simpan link</button></div>
         </form>` : ''}
+        ${p.type === 'file' ? fileManagerHTML(p) : ''}
         ${p.type === 'panel' ? panelFormHTML(p) : ''}
         ${p.type === 'sewa' ? rentFormHTML(p) : ''}
         ${variantsHTML(p)}
@@ -1082,7 +1097,118 @@ function initGoogle(){
   document.head.appendChild(s);
 }
 
+/* ============ FIREBASE (daftar & masuk dengan Google atau email) ============ */
+let fbPromise = null;
+function loadFirebase(){
+  if(fbPromise) return fbPromise;
+  const cfg = S.config.firebase;
+  if(!cfg) return Promise.reject(new Error('Login Firebase belum aktif'));
+  const load = src => new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('Gagal memuat Firebase'));
+    document.head.appendChild(sc);
+  });
+  fbPromise = load('https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js')
+    .then(() => load('https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js'))
+    .then(() => { if(!firebase.apps.length) firebase.initializeApp(cfg); return firebase.auth(); });
+  return fbPromise;
+}
+function fbErrText(e){
+  const map = {
+    'auth/email-already-in-use': 'Email sudah terdaftar. Silakan masuk.',
+    'auth/invalid-email': 'Format email tidak valid',
+    'auth/weak-password': 'Password minimal 8 karakter',
+    'auth/invalid-credential': 'Email atau password salah',
+    'auth/wrong-password': 'Email atau password salah',
+    'auth/user-not-found': 'Email atau password salah',
+    'auth/too-many-requests': 'Terlalu banyak percobaan. Coba lagi nanti.',
+    'auth/network-request-failed': 'Koneksi bermasalah. Coba lagi.'
+  };
+  return map[e && e.code] || (e && e.message) || 'Terjadi kesalahan';
+}
+/* Token dari Firebase ditukar ke sesi aplikasi, lalu sesi Firebase dihapus di browser */
+async function fbExchange(auth, user){
+  const idToken = await user.getIdToken(true);
+  const data = await api('/api/auth/firebase', {method:'POST', body:{idToken}});
+  await auth.signOut();
+  setToken(data.token);
+  await afterLogin();
+}
+async function fbGoogle(){
+  try{
+    const auth = await loadFirebase();
+    const cred = await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+    await fbExchange(auth, cred.user);
+  }catch(e){
+    if(!e || e.code !== 'auth/popup-closed-by-user') toast(fbErrText(e));
+  }
+}
+async function fbEmailSubmit(fd){
+  const email = String(fd.get('email') || '').trim();
+  const password = String(fd.get('password') || '');
+  try{
+    const auth = await loadFirebase();
+    if(authMode === 'register'){
+      const cred = await auth.createUserWithEmailAndPassword(email, password);
+      const name = String(fd.get('name') || '').trim();
+      if(name) await cred.user.updateProfile({displayName: name});
+      await cred.user.sendEmailVerification();
+      await auth.signOut();
+      authMode = 'login';
+      toast('Email verifikasi sudah dikirim. Klik linknya, lalu masuk.');
+      return render();
+    }
+    const cred = await auth.signInWithEmailAndPassword(email, password);
+    if(!cred.user.emailVerified){
+      await cred.user.sendEmailVerification();
+      await auth.signOut();
+      return toast('Email belum diverifikasi. Link verifikasi sudah kami kirim ulang.');
+    }
+    await fbExchange(auth, cred.user);
+  }catch(e){
+    toast(fbErrText(e));
+  }
+}
+
+/* ============ TELEGRAM & FILE PESANAN ============ */
+function telegramCardHTML(){
+  if(!S.config.telegramBot || !S.me) return '';
+  const linked = !!S.me.telegramLinked;
+  return `<section class="glass tgcard" data-anim>
+    <div><b>Telegram</b><div class="muted small">${linked ? 'Terhubung. File pesanan juga dikirim ke chat Telegram kamu.' : 'Hubungkan Telegram untuk menerima file pesanan langsung di chat.'}</div></div>
+    ${linked ? `<button class="btn ghost small" data-act="tg-unlink">Putuskan</button>` : `<button class="btn small" data-act="tg-link">Hubungkan</button>`}
+  </section>`;
+}
+function fileManagerHTML(p){
+  const files = p.files || [];
+  return `<div class="filemgr">
+    <div class="muted small">File produk: ${files.length ? files.length + ' file' : 'belum ada. Upload di sini, atau kirim file ke bot Telegram dengan caption #' + esc(p.id)}.</div>
+    ${files.map(f => `<div class="fileitem"><span>${esc(f.name)} <span class="muted small">(${(f.size / 1048576).toFixed(2)} MB)</span></span><button class="btn ghost small" data-act="file-del" data-p="${esc(p.id)}" data-f="${esc(f.id)}">Hapus</button></div>`).join('')}
+    <label class="btn ghost small upl">${ic('image')} Upload file<input type="file" data-upfile="${esc(p.id)}" hidden></label>
+  </div>`;
+}
+
 /* ============ EVENTS ============ */
+document.addEventListener('submit', e => {
+  if(e.target.id !== 'fbForm') return;
+  e.preventDefault();
+  fbEmailSubmit(new FormData(e.target));
+});
+document.addEventListener('change', async e => {
+  const inp = e.target;
+  if(!(inp instanceof HTMLInputElement) || !inp.dataset.upfile || !inp.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', inp.files[0]);
+  try{
+    toast('Mengupload file...');
+    await api('/api/admin/products/' + inp.dataset.upfile + '/files', {method:'POST', body: fd});
+    toast('File berhasil diupload');
+    await reload();
+  }catch(err){ toast(err.message); }
+});
+document.addEventListener('visibilitychange', async () => {
+  if(document.visibilityState === 'visible' && route === 'profile' && token){ await refresh(); render(); }
+});
 document.addEventListener('input', e => {
   if(e.target.id !== 'rentQty') return;
   rentQtyVal = Math.max(1, Math.floor(Number(e.target.value) || 1));
@@ -1181,6 +1307,40 @@ document.addEventListener('click', async e => {
         await refresh();
         toast(isOrd ? 'Pesanan dibatalkan' : 'Top up dibatalkan');
         return go(isOrd ? 'riwayat' : 'topup');
+      }
+      if(a === 'fb-google') return fbGoogle();
+      if(a === 'tg-link' || a === 'tg-unlink' || a === 'dl' || a === 'file-del'){
+        try{
+          if(a === 'tg-link'){
+            const r = await api('/api/me/telegram-link', {method:'POST'});
+            window.open(r.url, '_blank', 'noopener');
+            return toast('Buka bot, lalu tekan Start. Kode berlaku 10 menit.');
+          }
+          if(a === 'tg-unlink'){
+            if(!confirm('Putuskan Telegram dari akun ini?')) return;
+            await api('/api/me/telegram', {method:'DELETE'});
+            await refresh();
+            return render();
+          }
+          if(a === 'dl'){
+            const res = await fetch('/api/download/' + actEl.dataset.t, {headers: {Authorization: 'Bearer ' + token}});
+            if(!res.ok){ const j = await res.json().catch(() => ({})); return toast(j.error || 'Gagal mengunduh'); }
+            const url = URL.createObjectURL(await res.blob());
+            const link = document.createElement('a');
+            link.href = url; link.download = actEl.dataset.n;
+            document.body.appendChild(link); link.click(); link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 4000);
+            await refresh();
+            return render();
+          }
+          if(a === 'file-del'){
+            if(!confirm('Hapus file ini dari produk?')) return;
+            await api('/api/admin/products/' + actEl.dataset.p + '/files/' + actEl.dataset.f, {method:'DELETE'});
+            toast('File dihapus');
+            return reload();
+          }
+        }catch(err){ toast(err.message); }
+        return;
       }
       if(a === 'kelola-tab'){
         kelolaTab = actEl.dataset.t;
