@@ -49,6 +49,13 @@ let adminProducts = [], adminTrx = [], adminTopups = [];
 let payChoice = null, selVariant = null, buyChoice = 'saldo';
 let panelDraft = {u:'', p:''};
 let rentQtyVal = 1;
+let kelolaTab = 'list';
+function kelolaTabs(){
+  return `<div class="seg" role="tablist" data-anim>
+    <button type="button" class="seg-btn ${kelolaTab === 'list' ? 'on' : ''}" data-act="kelola-tab" data-t="list">Daftar Produk (${adminProducts.length})</button>
+    <button type="button" class="seg-btn ${kelolaTab === 'add' ? 'on' : ''}" data-act="kelola-tab" data-t="add">+ Tambah Produk</button>
+  </div>`;
+}
 function savePanelDraft(){ const u = document.getElementById('panelUser'), pw = document.getElementById('panelPass'); if(u && pw) panelDraft = {u:u.value, p:pw.value}; }
 const openVar = new Set();
 let route = 'home', param = null, query = '', category = 'Semua';
@@ -883,7 +890,9 @@ function viewKelola(){
   return `
     <h2 class="title" data-anim>Kelola Produk</h2>
     <p class="muted small" data-anim>Atur kategori, harga, stok, foto, jenis produk, dan daftar link. Setiap pembeli mendapat satu link yang berbeda.</p>
+    ${kelolaTabs()}
 
+    ${kelolaTab === 'list' ? `
     <h3 class="sub" data-anim>Kategori (${cats.length})</h3>
     <form id="catForm" class="glass inline" data-anim style="padding:14px;margin-top:8px">
       <div class="row-in">
@@ -929,6 +938,8 @@ ${hasVar(p) ? '' : `<form class="stockform" data-stock="${esc(p.id)}">${stockFie
       </div>`;
     }).join('')}
 
+    `  : ''}
+    ${kelolaTab === 'add' ? `
     <h3 class="sub" data-anim>Tambah Produk Baru</h3>
     <form id="addForm" class="glass addform form" data-anim style="margin-top:8px">
       <div class="grid2">
@@ -957,7 +968,7 @@ ${hasVar(p) ? '' : `<form class="stockform" data-stock="${esc(p.id)}">${stockFie
       </div>
       <label class="field">Deskripsi<textarea name="desc" rows="2"></textarea></label>
       <button class="btn full" type="submit">${ic('plus')} Tambah Produk</button>
-    </form>`;
+    </form>` : ''}`;
 }
 
 /* ============ ACTIONS ============ */
@@ -1171,6 +1182,12 @@ document.addEventListener('click', async e => {
         toast(isOrd ? 'Pesanan dibatalkan' : 'Top up dibatalkan');
         return go(isOrd ? 'riwayat' : 'topup');
       }
+      if(a === 'kelola-tab'){
+        kelolaTab = actEl.dataset.t;
+        render();
+        window.scrollTo({top: 0, behavior: 'smooth'});
+        return;
+      }
       if(a === 'panel-test'){
         const r = await api('/api/admin/products/' + id + '/panel/test', {method:'POST'});
         return toast(r.message);
@@ -1329,6 +1346,7 @@ document.addEventListener('submit', async e => {
       }});
       window.__pendingImg = null;
       toast('Produk ditambahkan');
+      kelolaTab = 'list';
       return reload();
     }
     if(f.classList.contains('stockform')){
