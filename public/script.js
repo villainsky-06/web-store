@@ -530,6 +530,7 @@ function viewRiwayat(){
         ${t.manual && ['Menunggu pembayaran','Verifikasi admin'].includes(t.status) ? `<button class="btn small" data-go="pay" data-p="${esc(t.id)}" style="align-self:flex-start">${t.status === 'Menunggu pembayaran' ? 'Bayar' : 'Lihat'}</button>` : ''}
         ${t.type === 'sewa' && t.expiresAt ? `<div class="muted small">Sewa ${t.rentQty} ${t.rentUnit === 'bulan' ? 'bulan' : 'hari'}, berlaku sampai ${fmtDate(t.expiresAt)}${new Date(t.expiresAt) < new Date() ? ' (sudah berakhir)' : ''}</div>` : ''}
         ${t.status === 'Diproses' ? `<p class="muted small">Panel sedang dibuat, mohon tunggu sebentar. Data login akan muncul di sini.</p>` : ''}
+        ${PAID_WAIT.includes(t.status) ? ownerContactHTML(t) : ''}
         ${t.status === 'Menunggu admin' ? `<p class="muted small">Pesanan sudah dibayar dan sedang diproses admin. Detail akan muncul di sini.</p>` : ''}
       </div>`).join('')
     : `<div class="empty glass" data-anim>Belum ada transaksi.<br><br><button class="btn ghost" data-go="produk">${ic('store')} Mulai belanja</button></div>`}`;
@@ -679,12 +680,20 @@ function viewTopup(){
       </div>`).join('') : `<div class="empty glass" data-anim>Belum ada top up</div>`}`;
 }
 
-const ORDER_STATUS = {'Menunggu pembayaran':'pending','Verifikasi admin':'verifying','Berhasil':'success','Menunggu admin':'success','Dibatalkan':'cancelled','Ditolak':'failed'};
+const ORDER_STATUS = {'Menunggu pembayaran':'pending','Verifikasi admin':'verifying','Diproses':'verifying','Berhasil':'success','Menunggu admin':'success','Dibatalkan':'cancelled','Ditolak':'failed'};
+/* Tombol hubungi owner: muncul setelah pembayaran tercatat tapi pesanan belum diterima */
+const PAID_WAIT = ['Verifikasi admin', 'Menunggu admin', 'Diproses'];
+function ownerContactHTML(t){
+  const base = (S.config.socials || {}).whatsapp;
+  if(!base) return '';
+  const msg = `Halo owner, saya sudah melakukan pembayaran untuk ${t.name} (ID ${t.id}), tapi pesanan belum saya terima. Mohon dibantu, terima kasih.`;
+  return `<div class="owner-box"><span class="muted small">Sudah bayar tapi belum diterima? Hubungi owner langsung.</span><a class="btn ghost small owner-wa" href="${esc(base)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${ic('whatsapp')} Hubungi owner</a></div>`;
+}
 function payTarget(){
   const t = S.topups.find(x => x.externalId === param);
   if(t) return {kind:'topup', id:t.externalId, amount:t.amount, method:t.method, status:t.status, manual:!!t.manual};
   const o = S.transactions.find(x => x.id === param && x.manual);
-  if(o) return {kind:'order', id:o.id, amount:o.price, method:o.method, status:ORDER_STATUS[o.status] || 'pending', manual:true};
+  if(o) return {kind:'order', id:o.id, name:o.name, raw:o.status, amount:o.price, method:o.method, status:ORDER_STATUS[o.status] || 'pending', manual:true};
   return null;
 }
 function viewPay(){
@@ -695,7 +704,7 @@ function viewPay(){
   const m = (S.config.payments || []).find(x => x.id === p.method) || {label:methodName(p.method), kind:'number', value:'', holder:''};
   const what = isOrder ? 'Pesanan' : 'Top up';
   let body;
-  if(p.status === 'success') body = `<div class="paynote ok">${ic('check')} ${isOrder ? 'Pembayaran sudah diverifikasi. Produk ada di riwayat transaksi.' : 'Pembayaran sudah diverifikasi dan saldo sudah masuk.'}</div>`;
+  if(p.status === 'success') body = `<div class="paynote ok">${ic('check')} ${isOrder ? 'Pembayaran sudah diverifikasi. Produk ada di riwayat transaksi.' : 'Pembayaran sudah diverifikasi dan saldo sudah masuk.'}</div>${isOrder && p.raw === 'Menunggu admin' ? ownerContactHTML(p) : ''}`;
   else if(p.status === 'failed') body = `<div class="paynote no">${what} ini ditolak admin. Hubungi admin jika kamu sudah transfer.</div>`;
   else if(p.status === 'cancelled') body = `<div class="paynote no">${what} ini dibatalkan.</div>`;
   else {
@@ -706,7 +715,7 @@ function viewPay(){
       ${target}
       ${m.holder ? `<p class="muted small" style="text-align:center">a.n. <b>${esc(m.holder)}</b></p>` : ''}
       ${p.status === 'verifying'
-        ? `<div class="paynote wait">Pembayaran kamu sedang diverifikasi admin. ${isOrder ? 'Produk dikirim setelah disetujui.' : 'Saldo masuk setelah disetujui.'}</div>`
+        ? `<div class="paynote wait">Pembayaran kamu sedang diverifikasi admin. ${isOrder ? 'Produk dikirim setelah disetujui.' : 'Saldo masuk setelah disetujui.'}</div>${isOrder ? ownerContactHTML(p) : ''}`
         : `<label class="photo-btn" style="align-self:center">${ic('image')} Upload bukti transfer (opsional)<input type="file" accept="image/*" data-proof></label>
            <div id="proofPrev" style="text-align:center"></div>
            <button class="btn full" data-act="payconfirm" data-kind="${p.kind}" data-id="${esc(p.id)}">${ic('check')} Saya sudah bayar</button>
